@@ -1,0 +1,1 @@
+{ "name": "weshbien2-companion-api", "version": "1.0.0", "private": true, "type": "module", "description": "API REST compagnon IA pour Weshbien2 (déployable sur Cloud Run ou tout hébergeur Node). Aucune clé en dur : tout passe par l'environnement.", "scripts": { "start": "node server.mjs" }, "engines": { "node": ">=18" } }
