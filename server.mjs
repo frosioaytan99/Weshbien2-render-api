@@ -5,6 +5,7 @@
 //   GEMINI_API_KEY (+ GEMINI_MODEL optionnel)
 //   ou AI_BASE_URL + AI_MODEL (+ AI_API_KEY)   [chat compatible OpenAI]
 //   IMAGE_BASE_URL + IMAGE_MODEL (+ IMAGE_API_KEY) [images compatible OpenAI]
+//   sinon : images gratuites Pollinations sans clé (IMAGE_PROVIDER=none pour désactiver)
 //   ALLOWED_ORIGINS (défaut https://weshbien2.ai.studio)
 //   COMPANION_API_KEY (optionnel, appels serveur-à-serveur uniquement)
 // État en mémoire : perdu si le serveur redémarre (plan gratuit).
@@ -29,6 +30,7 @@ const clamp = (v, d) => { const n = Math.round(Number(v)); return Number.isFinit
 const clone = o => JSON.parse(JSON.stringify(o || {}));
 const joinUrl = (b, p) => String(b).replace(/\/+$/, "") + p;
 function err(status, message) { const e = new Error(message); e.status = status; return e; }
+const fetchTimeout = ms => (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") ? AbortSignal.timeout(ms) : undefined;
 
 export function createCompanionApi(options) {
   options = options || {};
@@ -175,7 +177,7 @@ export function createCompanionApi(options) {
     const msgs = history.map(m => ({ role: m.role === "assistant" ? "assistant" : "user", content: String(m.text != null ? m.text : m.content || "") }));
     if (env.AI_BASE_URL && env.AI_MODEL) {
       const r = await fetchFn(joinUrl(env.AI_BASE_URL, "/chat/completions"), {
-        method: "POST",
+        method: "POST", signal: fetchTimeout(60000),
         headers: Object.assign({ "content-type": "application/json" }, env.AI_API_KEY ? { authorization: "Bearer " + env.AI_API_KEY } : {}),
         body: JSON.stringify({ model: env.AI_MODEL, messages: [{ role: "system", content: persona }].concat(msgs), temperature: 0.8 })
       });
@@ -189,7 +191,7 @@ export function createCompanionApi(options) {
       const model = clean(env.GEMINI_MODEL || "gemini-2.0-flash", 80);
       const url = "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(model) + ":generateContent?key=" + encodeURIComponent(env.GEMINI_API_KEY);
       const r = await fetchFn(url, {
-        method: "POST",
+        method: "POST", signal: fetchTimeout(60000),
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: persona }] },
@@ -219,7 +221,7 @@ export function createCompanionApi(options) {
     if (typeof fetchFn !== "function") throw err(503, "fournisseur image indisponible");
     if (env.IMAGE_BASE_URL && env.IMAGE_MODEL) {
       const r = await fetchFn(joinUrl(env.IMAGE_BASE_URL, "/images/generations"), {
-        method: "POST",
+        method: "POST", signal: fetchTimeout(120000),
         headers: Object.assign({ "content-type": "application/json" }, env.IMAGE_API_KEY ? { authorization: "Bearer " + env.IMAGE_API_KEY } : {}),
         body: JSON.stringify({ model: env.IMAGE_MODEL, prompt, n: 1, response_format: "b64_json" })
       });
@@ -230,7 +232,18 @@ export function createCompanionApi(options) {
       if (d && d.url) return String(d.url);
       throw err(502, "réponse image vide");
     }
-    throw err(503, "fournisseur image non configuré (définir IMAGE_BASE_URL+IMAGE_MODEL côté serveur)");
+    if (env.IMAGE_PROVIDER === "none") throw err(503, "génération d'images désactivée (IMAGE_PROVIDER=none)");
+    // Fournisseur gratuit sans clé par défaut : Pollinations (peut être lent ou saturé par moments)
+    const url = "https://image.pollinations.ai/prompt/" + encodeURIComponent(prompt) + "?width=1024&height=1024&nologo=true&seed=" + Math.floor(Math.random() * 1000000);
+    const r = await fetchFn(url, { signal: fetchTimeout(120000), headers: { accept: "image/*" } });
+    if (!r.ok) throw err(502, "générateur d'images gratuit en erreur (" + r.status + ")");
+    const buf = await r.arrayBuffer();
+    const ct = (r.headers && typeof r.headers.get === "function" && r.headers.get("content-type")) || "image/jpeg";
+    const bytes = new Uint8Array(buf);
+    let bin = "";
+    const CH = 0x8000;
+    for (let i = 0; i < bytes.length; i += CH) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CH));
+    return "data:" + String(ct).split(";")[0] + ";base64," + btoa(bin);
   }
   function detectMedia(text, body) {
     if (body && body.media === "none") return null;
@@ -304,7 +317,7 @@ export function createCompanionApi(options) {
     const ip = String(req.ip || "local");
     try {
       if (method === "OPTIONS") return { status: 204, headers: cors(headers), body: null };
-      if (pathname === "/api/health" && method === "GET") return json(200, { ok: true, service: "weshbien2-companion-api", characters: state.characters.length, memories: state.memories.length, conversations: state.conversations.length, memoryGlobalEnabled: state.memoryGlobalEnabled, ts: Date.now() }, headers);
+      if (pathname === "/api/health" && method === "GET") return json(200, { ok: true, service: "weshbien2-companion-api", characters: state.characters.length, memories: state.memories.length, conversations: state.conversations.length, memoryGlobalEnabled: state.memoryGlobalEnabled, chatProvider: (env.AI_BASE_URL && env.AI_MODEL) ? "openai-compatible" : (env.GEMINI_API_KEY ? "gemini" : "none"), imageProvider: (env.IMAGE_BASE_URL && env.IMAGE_MODEL) ? "openai-compatible" : (env.IMAGE_PROVIDER === "none" ? "none" : "pollinations-gratuit-sans-cle"), ts: Date.now() }, headers);
       if (env.COMPANION_API_KEY && String(headers["x-api-key"] || "") !== String(env.COMPANION_API_KEY)) throw err(401, "clé API invalide ou manquante (X-API-Key)");
       if (pathname === "/api/chat" && method === "POST") return json(200, Object.assign({ ok: true }, await handleChat(body, ip)), headers);
       if (pathname === "/api/images/generate" && method === "POST") {
