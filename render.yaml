@@ -1,1 +1,23 @@
-services: - type: web name: weshbien2-companion-api runtime: docker plan: free dockerfilePath: ./Dockerfile dockerContext: . healthCheckPath: /api/health envVars: - key: ALLOWED_ORIGINS value: https://weshbien2.ai.studio - key: GEMINI_MODEL value: gemini-2.0-flash - key: GEMINI_API_KEY sync: false - key: IMAGE_BASE_URL sync: false - key: IMAGE_MODEL sync: false - key: IMAGE_API_KEY sync: false
+# Blueprint Render (gratuit) — déploie ce backend en 1 service web.
+# Les valeurs "sync: false" sont demandées de façon sécurisée dans le tableau de bord Render.
+services:
+  - type: web
+    name: weshbien2-companion-api
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    envVars:
+      - key: ALLOWED_ORIGINS
+        value: https://weshbien2.ai.studio
+      - key: GEMINI_MODEL
+        value: gemini-2.0-flash
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: IMAGE_BASE_URL
+        sync: false
+      - key: IMAGE_MODEL
+        sync: false
+      - key: IMAGE_API_KEY
+        sync: false
