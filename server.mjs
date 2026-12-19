@@ -188,7 +188,7 @@ export function createCompanionApi(options) {
       return String(txt).trim();
     }
     if (env.GEMINI_API_KEY) {
-      const model = clean(env.GEMINI_MODEL || "gemini-2.0-flash", 80);
+      const model = clean(env.GEMINI_MODEL || "gemini-2.5-flash", 80);
       const url = "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(model) + ":generateContent?key=" + encodeURIComponent(env.GEMINI_API_KEY);
       const r = await fetchFn(url, {
         method: "POST", signal: fetchTimeout(60000),
@@ -200,7 +200,7 @@ export function createCompanionApi(options) {
         })
       });
       const j = await r.json().catch(() => ({}));
-      if (!r.ok) throw err(502, "Gemini en erreur (" + r.status + ")");
+      if (!r.ok) throw err(502, "Gemini en erreur (" + r.status + (r.status === 404 ? " : modèle introuvable — vérifie GEMINI_MODEL côté serveur (ex. gemini-2.5-flash)" : "") + ")");
       const parts = j && j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts;
       const txt = Array.isArray(parts) ? parts.map(p => p.text || "").join("") : "";
       if (!txt.trim()) throw err(502, "réponse Gemini vide");
