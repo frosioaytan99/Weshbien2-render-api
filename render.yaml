@@ -15,9 +15,6 @@ services:
         value: gemini-2.0-flash
       - key: GEMINI_API_KEY
         sync: false
-      - key: IMAGE_BASE_URL
-        sync: false
-      - key: IMAGE_MODEL
-        sync: false
-      - key: IMAGE_API_KEY
-        sync: false
+      # Images : aucune variable requise (fournisseur gratuit Pollinations intégré au code).
+      # IMAGE_BASE_URL / IMAGE_MODEL / IMAGE_API_KEY sont optionnels, seulement pour brancher
+      # un autre fournisseur d'images compatible OpenAI plus tard.
