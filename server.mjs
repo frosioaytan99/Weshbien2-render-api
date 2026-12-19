@@ -39,6 +39,7 @@ export function createCompanionApi(options) {
   const state = { characters: [], memories: [], conversations: [], memoryGlobalEnabled: true };
   const origins = String(env.ALLOWED_ORIGINS || "https://weshbien2.ai.studio").split(",").map(s => s.trim()).filter(Boolean);
   const hits = new Map();
+  let discoveredModel = null;
 
   function rate(key, limit) {
     const now = Date.now();
@@ -188,23 +189,42 @@ export function createCompanionApi(options) {
       return String(txt).trim();
     }
     if (env.GEMINI_API_KEY) {
-      const model = clean(env.GEMINI_MODEL || "gemini-2.5-flash", 80);
-      const url = "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(model) + ":generateContent?key=" + encodeURIComponent(env.GEMINI_API_KEY);
-      const r = await fetchFn(url, {
-        method: "POST", signal: fetchTimeout(60000),
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: persona }] },
-          contents: msgs.map(m => ({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.content }] })),
-          generationConfig: { temperature: 0.8 }
-        })
-      });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok) throw err(502, "Gemini en erreur (" + r.status + (r.status === 404 ? " : modèle introuvable — vérifie GEMINI_MODEL côté serveur (ex. gemini-2.5-flash)" : "") + ")");
-      const parts = j && j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts;
-      const txt = Array.isArray(parts) ? parts.map(p => p.text || "").join("") : "";
-      if (!txt.trim()) throw err(502, "réponse Gemini vide");
-      return txt.trim();
+      const attempt = async (model) => {
+        const url = "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(model) + ":generateContent?key=" + encodeURIComponent(env.GEMINI_API_KEY);
+        const r = await fetchFn(url, {
+          method: "POST", signal: fetchTimeout(60000),
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: persona }] },
+            contents: msgs.map(m => ({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.content }] })),
+            generationConfig: { temperature: 0.8, maxOutputTokens: 600 }
+          })
+        });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) return { status: r.status };
+        const parts = j && j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts;
+        const txt = Array.isArray(parts) ? parts.map(p => p.text || "").join("") : "";
+        if (!txt.trim()) throw err(502, "réponse Gemini vide");
+        return { text: txt.trim() };
+      };
+      const discoverModel = async () => {
+        try {
+          const r = await fetchFn("https://generativelanguage.googleapis.com/v1beta/models?key=" + encodeURIComponent(env.GEMINI_API_KEY), { signal: fetchTimeout(30000) });
+          const j = await r.json().catch(() => ({}));
+          const list = Array.isArray(j.models) ? j.models : [];
+          const usable = list.filter(m => m && Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.indexOf("generateContent") !== -1);
+          const pick = usable.find(m => /flash/i.test(m.name || "") && !/lite/i.test(m.name || "")) || usable.find(m => /flash/i.test(m.name || "")) || usable[0];
+          return pick ? String(pick.name).replace(/^models\//, "") : null;
+        } catch (e) { return null; }
+      };
+      let model = discoveredModel || clean(env.GEMINI_MODEL || "gemini-flash-latest", 80);
+      let res = await attempt(model);
+      if (!res.text && res.status === 404 && !discoveredModel) {
+        const found = await discoverModel();
+        if (found && found !== model) { discoveredModel = found; model = found; res = await attempt(model); }
+      }
+      if (!res.text) throw err(502, "Gemini en erreur (" + (res.status || "réseau") + (res.status === 404 ? " : modèle introuvable — vérifie GEMINI_MODEL côté serveur (ex. gemini-flash-latest)" : "") + ")");
+      return res.text;
     }
     throw err(503, "fournisseur IA chat non configuré (définir AI_BASE_URL+AI_MODEL ou GEMINI_API_KEY côté serveur)");
   }
