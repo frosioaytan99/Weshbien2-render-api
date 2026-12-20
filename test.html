@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Weshbien2 Companion API — test</title>
+<style>
+  body{font-family:system-ui,sans-serif;background:#0b0e1a;color:#eef1ff;margin:0;padding:20px}
+  main{max-width:760px;margin:0 auto}
+  input,textarea{width:100%;box-sizing:border-box;padding:10px;margin:6px 0 12px;border-radius:8px;border:1px solid #334;background:#12172b;color:#fff}
+  button{padding:10px 14px;border:0;border-radius:8px;background:#7c5cff;color:#fff;font-weight:700;cursor:pointer;margin-right:8px}
+  pre{background:#12172b;border:1px solid #334;border-radius:8px;padding:12px;white-space:pre-wrap;word-break:break-word}
+  img{max-width:100%;border-radius:12px}
+</style>
+</head>
+<body>
+<main>
+  <h1>Test API compagnon Weshbien2</h1>
+  <p>Cette page appelle directement ton backend déployé. Aucune clé n’est stockée ici.</p>
+  <label>URL de l’API</label>
+  <input id="baseUrl" value="">
+  <label>Message</label>
+  <textarea id="text" rows="3">Coucou, je m'appelle Sam et j'adore les randonnées. Envoie-moi une photo de toi.</textarea>
+  <div>
+    <button id="healthBtn" type="button">1. Tester /api/health</button>
+    <button id="runBtn" type="button">2. Créer Léa + discuter</button>
+  </div>
+  <pre id="out">En attente…</pre>
+  <div id="media"></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const out = $("out"), media = $("media");
+function base(){ return $("baseUrl").value.trim().replace(/\/+$/,""); }
+$("baseUrl").value = location.origin;
+function show(x){ out.textContent = typeof x === "string" ? x : JSON.stringify(x, null, 2); }
+async function call(path, opts={}){
+  const r = await fetch(base()+path, {method:opts.method||"GET", headers:{"Content-Type":"application/json"}, body: opts.body ? JSON.stringify(opts.body) : undefined});
+  const d = await r.json().catch(()=>({ok:false,error:"réponse non JSON"}));
+  if(!r.ok || d.ok===false){ const e=new Error(d.error || ("HTTP "+r.status)); e.status=r.status; throw e; }
+  return d;
+}
+$("healthBtn").onclick = async () => {
+  try { show(await call("/api/health")); }
+  catch(e){ show("Erreur health : "+e.message); }
+};
+$("runBtn").onclick = async () => {
+  try {
+    show("Création de Léa…");
+    const created = await call("/api/characters", {method:"POST", body:{
+      name:"Léa", type:"petite-amie", age:26,
+      appearance:"femme fictive adulte, longs cheveux bruns, yeux verts, sourire doux",
+      personality:"taquine, affectueuse et drôle", traits:["taquineuse","affectueuse","drôle"],
+      sliders:{teasing:7,humor:6,spontaneity:7,affection:8,emojis:3,responseLength:3,initiative:6,weirdness:3,flirting:7}
+    }});
+    const ch = created.character;
+    show("Léa créée : "+ch.id+"\nDiscussion…");
+    const rep = await call("/api/chat", {method:"POST", body:{characterId:ch.id, text:$("text").value}});
+    show(rep);
+    media.innerHTML = "";
+    const url = rep.media && rep.media.dataUrl;
+    if(url){ const img=document.createElement("img"); img.src=url; img.alt="Photo générée par la compagne"; media.appendChild(img); }
+  } catch(e){
+    let hint = "";
+    if(e.status === 503) hint = "\n→ 503 : fournisseur chat non configuré côté serveur. Définis AI_BASE_URL+AI_MODEL (+AI_API_KEY, compatible OpenAI), ou active le repli gratuit sans clé POLLINATIONS_TEXT=1 sur le serveur (aucun modèle Gemini n'est utilisé), puis redéploie.";
+    else if(e.status === 400) hint = "\n→ 400 : le fournisseur configuré (AI_* côté serveur) a rejeté l'appel — lis le détail dans le message. Vérifie AI_BASE_URL (base en …/v1), AI_MODEL et AI_API_KEY sur le serveur, puis redéploie. /api/health doit afficher chatProvider:\"openai-compatible\" avec un chatModel non-Gemini.";
+    else if(e.status === 502) hint = "\n→ 502 : le serveur a appelé le fournisseur configuré mais il a répondu en erreur — lis le détail ci-dessus.";
+    show("Erreur : "+e.message+hint);
+  }
+};
+</script>
+</body>
+</html>
