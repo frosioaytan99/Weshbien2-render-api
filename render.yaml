@@ -11,9 +11,13 @@ services:
     envVars:
       - key: ALLOWED_ORIGINS
         value: https://weshbien2.ai.studio
-      - key: GEMINI_MODEL
-        value: gemini-2.5-flash
-      - key: GEMINI_API_KEY
+      # Chat : fournisseur compatible OpenAI uniquement — AUCUN modèle Gemini
+      # (un AI_MODEL contenant « gemini » est refusé par le code).
+      - key: AI_BASE_URL
+        sync: false
+      - key: AI_MODEL
+        sync: false
+      - key: AI_API_KEY
         sync: false
       # Images : aucune variable requise (fournisseur gratuit Pollinations intégré au code).
       # IMAGE_BASE_URL / IMAGE_MODEL / IMAGE_API_KEY sont optionnels, seulement pour brancher
