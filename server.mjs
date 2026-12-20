@@ -2,8 +2,10 @@
 // Weshbien2 — API compagnon IA en UN SEUL fichier
 // Node 18+, aucune dépendance. À créer sur GitHub sous le nom : server.mjs
 // Clés UNIQUEMENT en variables d'environnement du serveur (jamais ici) :
-//   GEMINI_API_KEY (+ GEMINI_MODEL optionnel)
-//   ou AI_BASE_URL + AI_MODEL (+ AI_API_KEY)   [chat compatible OpenAI]
+//   AI_BASE_URL + AI_MODEL (+ AI_API_KEY)   [chat compatible OpenAI — AUCUN modèle Gemini ;
+//   un AI_MODEL contenant « gemini » est refusé (503 explicite)]
+//   POLLINATIONS_TEXT=1                     [repli gratuit sans clé si AI_* absent :
+//   texte Pollinations, POLLINATIONS_MODEL défaut openai-fast, limite anonyme 1/45 s/réseau]
 //   IMAGE_BASE_URL + IMAGE_MODEL (+ IMAGE_API_KEY) [images compatible OpenAI]
 //   sinon : images gratuites Pollinations sans clé (IMAGE_PROVIDER=none pour désactiver)
 //   ALLOWED_ORIGINS (défaut https://weshbien2.ai.studio)
@@ -29,6 +31,7 @@ const clean = (v, m) => String(v == null ? "" : v).replace(/\s+/g, " ").trim().s
 const clamp = (v, d) => { const n = Math.round(Number(v)); return Number.isFinite(n) ? Math.max(0, Math.min(10, n)) : d; };
 const clone = o => JSON.parse(JSON.stringify(o || {}));
 const joinUrl = (b, p) => String(b).replace(/\/+$/, "") + p;
+const cleanSecret = v => String(v == null ? "" : v).trim().replace(/^(?:Bearer\s+)+/i, "").replace(/^['"]+|['"]+$/g, "").replace(/\s+/g, "");
 function err(status, message) { const e = new Error(message); e.status = status; return e; }
 const fetchTimeout = ms => (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") ? AbortSignal.timeout(ms) : undefined;
 
@@ -39,7 +42,23 @@ export function createCompanionApi(options) {
   const state = { characters: [], memories: [], conversations: [], memoryGlobalEnabled: true };
   const origins = String(env.ALLOWED_ORIGINS || "https://weshbien2.ai.studio").split(",").map(s => s.trim()).filter(Boolean);
   const hits = new Map();
-  let discoveredModel = null;
+  function chatModel() { return cleanSecret(env.AI_MODEL); }
+  function aiBaseUrl() { return cleanSecret(env.AI_BASE_URL).replace(/\/chat\/completions$/i, "").replace(/\/+$/, ""); }
+  function chatReady() { const m = chatModel(); return Boolean(aiBaseUrl() && m && !/gemini/i.test(m)); }
+  function pollinationsEnabled() { const v = String(env.POLLINATIONS_TEXT || "").toLowerCase().trim(); return v === "1" || v === "true" || String(env.CHAT_PROVIDER || "").toLowerCase().trim() === "pollinations"; }
+  function pollinationsModel() { return cleanSecret(env.POLLINATIONS_MODEL || "openai-fast") || "openai-fast"; }
+  function chatProviderName() { if (chatReady()) return "openai-compatible"; if (pollinationsEnabled() && !/gemini/i.test(pollinationsModel())) return "pollinations-gratuit-sans-cle"; return "none"; }
+  function activeChatModel() { if (chatReady()) return chatModel(); if (pollinationsEnabled() && !/gemini/i.test(pollinationsModel())) return pollinationsModel(); return chatModel() || null; }
+  function aiFailure(status, detail, model) {
+    const d = String(detail || "");
+    let hint = "";
+    if (status === 401 || status === 403) hint = " — clé AI_API_KEY invalide/absente ou accès refusé : vérifie AI_API_KEY dans les variables du serveur (jamais dans le code ni un chat), puis redéploie.";
+    else if (status === 404) hint = " — modèle introuvable : vérifie AI_MODEL (nom exact du fournisseur, aucun modèle Gemini) et AI_BASE_URL côté serveur, puis redéploie.";
+    else if (status === 402) hint = " — limite gratuite du fournisseur sans clé atteinte (en anonyme : 1 réponse/45 s par réseau) : réessaie dans quelques secondes, ou configure AI_API_KEY/AI_* côté serveur pour un quota propre.";
+    else if (status === 429) hint = " — quota du fournisseur configuré dépassé : réessaie plus tard ou change de clé/modèle côté serveur.";
+    else if (status === 400) hint = " — le fournisseur a rejeté la requête : vérifie AI_BASE_URL (base en …/v1, sans /chat/completions), AI_MODEL et AI_API_KEY côté serveur.";
+    return "fournisseur IA chat en erreur (" + (status || "réseau") + ")" + (d ? " : " + d : "") + " (modèle : " + model + ")" + hint;
+  }
 
   function rate(key, limit) {
     const now = Date.now();
@@ -175,58 +194,48 @@ export function createCompanionApi(options) {
   }
   async function callChat(persona, history) {
     if (typeof fetchFn !== "function") throw err(503, "fournisseur IA indisponible");
-    const msgs = history.map(m => ({ role: m.role === "assistant" ? "assistant" : "user", content: String(m.text != null ? m.text : m.content || "") }));
-    if (env.AI_BASE_URL && env.AI_MODEL) {
-      const r = await fetchFn(joinUrl(env.AI_BASE_URL, "/chat/completions"), {
+    const msgs = history.slice(-30).map((m) => ({ role: m.role === "assistant" ? "assistant" : "user", content: String(m.text != null ? m.text : m.content || "").slice(0, 4000) }));
+    const model = chatModel();
+    if (/gemini/i.test(model)) throw err(503, "modèle Gemini refusé : ce backend n'utilise aucun modèle Gemini — choisis un autre AI_MODEL côté serveur (fournisseur compatible OpenAI).");
+    const aiMessages = [{ role: "system", content: persona }].concat(msgs);
+    const callOpenAI = async (base, modelName, apiKey) => {
+      const r = await fetchFn(joinUrl(base, "/chat/completions"), {
         method: "POST", signal: fetchTimeout(60000),
-        headers: Object.assign({ "content-type": "application/json" }, env.AI_API_KEY ? { authorization: "Bearer " + env.AI_API_KEY } : {}),
-        body: JSON.stringify({ model: env.AI_MODEL, messages: [{ role: "system", content: persona }].concat(msgs), temperature: 0.8 })
+        headers: Object.assign({ "content-type": "application/json" }, apiKey ? { authorization: "Bearer " + apiKey } : {}),
+        body: JSON.stringify({ model: modelName, messages: aiMessages, temperature: 0.8 }),
       });
       const j = await r.json().catch(() => ({}));
-      if (!r.ok) throw err(502, "fournisseur IA chat en erreur (" + r.status + ")");
-      const txt = j && j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content;
-      if (!txt) throw err(502, "réponse IA chat vide");
-      return String(txt).trim();
-    }
-    if (env.GEMINI_API_KEY) {
-      const attempt = async (model) => {
-        const url = "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(model) + ":generateContent?key=" + encodeURIComponent(env.GEMINI_API_KEY);
-        const r = await fetchFn(url, {
-          method: "POST", signal: fetchTimeout(60000),
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            systemInstruction: { parts: [{ text: persona }] },
-            contents: msgs.map(m => ({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.content }] })),
-            generationConfig: { temperature: 0.8, maxOutputTokens: 600 }
-          })
-        });
-        const j = await r.json().catch(() => ({}));
-        if (!r.ok) return { status: r.status };
-        const parts = j && j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts;
-        const txt = Array.isArray(parts) ? parts.map(p => p.text || "").join("") : "";
-        if (!txt.trim()) throw err(502, "réponse Gemini vide");
-        return { text: txt.trim() };
-      };
-      const discoverModel = async () => {
-        try {
-          const r = await fetchFn("https://generativelanguage.googleapis.com/v1beta/models?key=" + encodeURIComponent(env.GEMINI_API_KEY), { signal: fetchTimeout(30000) });
-          const j = await r.json().catch(() => ({}));
-          const list = Array.isArray(j.models) ? j.models : [];
-          const usable = list.filter(m => m && Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.indexOf("generateContent") !== -1);
-          const pick = usable.find(m => /flash/i.test(m.name || "") && !/lite/i.test(m.name || "")) || usable.find(m => /flash/i.test(m.name || "")) || usable[0];
-          return pick ? String(pick.name).replace(/^models\//, "") : null;
-        } catch (e) { return null; }
-      };
-      let model = discoveredModel || clean(env.GEMINI_MODEL || "gemini-flash-latest", 80);
-      let res = await attempt(model);
-      if (!res.text && res.status === 404 && !discoveredModel) {
-        const found = await discoverModel();
-        if (found && found !== model) { discoveredModel = found; model = found; res = await attempt(model); }
+      const detail = String((j && j.error && j.error.message) || (j && j.message) || "").slice(0, 240);
+      if (!r.ok) {
+        let retryAfterSec = 0;
+        try { const hv = r.headers && typeof r.headers.get === "function" ? r.headers.get("retry-after") : ""; const nv = Number(hv); if (Number.isFinite(nv) && nv > 0) retryAfterSec = nv; } catch (e) { /* en-tête illisible */ }
+        if (!retryAfterSec) { const mm = detail.match(/retry after\s+(\d+)\s*s/i); if (mm) retryAfterSec = Number(mm[1]); }
+        return { status: r.status, detail: detail, retryAfterSec: retryAfterSec };
       }
-      if (!res.text) throw err(502, "Gemini en erreur (" + (res.status || "réseau") + (res.status === 404 ? " : modèle introuvable — vérifie GEMINI_MODEL côté serveur (ex. gemini-flash-latest)" : "") + ")");
-      return res.text;
+      const txt = j && j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content;
+      return { text: txt ? String(txt).trim() : "" };
+    };
+    if (aiBaseUrl() && model) {
+      const res = await callOpenAI(aiBaseUrl(), model, cleanSecret(env.AI_API_KEY));
+      if (res.text) return res.text;
+      if (res.status) throw err(502, aiFailure(res.status, res.detail, model));
+      throw err(502, "réponse IA chat vide (modèle : " + model + ")");
     }
-    throw err(503, "fournisseur IA chat non configuré (définir AI_BASE_URL+AI_MODEL ou GEMINI_API_KEY côté serveur)");
+    if (pollinationsEnabled()) {
+      const pModel = pollinationsModel();
+      if (/gemini/i.test(pModel)) throw err(503, "modèle Gemini refusé : POLLINATIONS_MODEL désigne un modèle Gemini — ce backend n'utilise aucun modèle Gemini (défaut gratuit : openai-fast).");
+      let res = await callOpenAI("https://text.pollinations.ai/openai", pModel, "");
+      if (res.text) return res.text;
+      if (res.status === 402) {
+        const waitMs = Math.min(55000, Math.max(1000, (res.retryAfterSec || 45) * 1000));
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
+        res = await callOpenAI("https://text.pollinations.ai/openai", pModel, "");
+        if (res.text) return res.text;
+      }
+      if (res.status) throw err(502, aiFailure(res.status, res.detail, pModel));
+      throw err(502, "réponse IA chat vide (modèle : " + pModel + ")");
+    }
+    throw err(503, "fournisseur IA chat non configuré sur le serveur (définir AI_BASE_URL+AI_MODEL (+AI_API_KEY), compatible OpenAI, ou activer le repli gratuit sans clé POLLINATIONS_TEXT=1 — aucun modèle Gemini n'est utilisé)");
   }
   function imagePromptFor(ch, context, kind, variation) {
     const base = "Photorealistic " + (kind === "portrait" ? "portrait, head and shoulders, face clearly visible" : "photo, face clearly visible, head-and-shoulders or medium shot, never crop the head")
@@ -242,7 +251,7 @@ export function createCompanionApi(options) {
     if (env.IMAGE_BASE_URL && env.IMAGE_MODEL) {
       const r = await fetchFn(joinUrl(env.IMAGE_BASE_URL, "/images/generations"), {
         method: "POST", signal: fetchTimeout(120000),
-        headers: Object.assign({ "content-type": "application/json" }, env.IMAGE_API_KEY ? { authorization: "Bearer " + env.IMAGE_API_KEY } : {}),
+        headers: Object.assign({ "content-type": "application/json" }, cleanSecret(env.IMAGE_API_KEY) ? { authorization: "Bearer " + cleanSecret(env.IMAGE_API_KEY) } : {}),
         body: JSON.stringify({ model: env.IMAGE_MODEL, prompt, n: 1, response_format: "b64_json" })
       });
       const j = await r.json().catch(() => ({}));
@@ -337,7 +346,7 @@ export function createCompanionApi(options) {
     const ip = String(req.ip || "local");
     try {
       if (method === "OPTIONS") return { status: 204, headers: cors(headers), body: null };
-      if (pathname === "/api/health" && method === "GET") return json(200, { ok: true, service: "weshbien2-companion-api", characters: state.characters.length, memories: state.memories.length, conversations: state.conversations.length, memoryGlobalEnabled: state.memoryGlobalEnabled, chatProvider: (env.AI_BASE_URL && env.AI_MODEL) ? "openai-compatible" : (env.GEMINI_API_KEY ? "gemini" : "none"), imageProvider: (env.IMAGE_BASE_URL && env.IMAGE_MODEL) ? "openai-compatible" : (env.IMAGE_PROVIDER === "none" ? "none" : "pollinations-gratuit-sans-cle"), ts: Date.now() }, headers);
+      if (pathname === "/api/health" && method === "GET") return json(200, { ok: true, service: "weshbien2-companion-api", characters: state.characters.length, memories: state.memories.length, conversations: state.conversations.length, memoryGlobalEnabled: state.memoryGlobalEnabled, chatProvider: chatProviderName(), chatModel: activeChatModel(), imageProvider: (env.IMAGE_BASE_URL && env.IMAGE_MODEL) ? "openai-compatible" : (env.IMAGE_PROVIDER === "none" ? "none" : "pollinations-gratuit-sans-cle"), ts: Date.now() }, headers);
       if (env.COMPANION_API_KEY && String(headers["x-api-key"] || "") !== String(env.COMPANION_API_KEY)) throw err(401, "clé API invalide ou manquante (X-API-Key)");
       if (pathname === "/api/chat" && method === "POST") return json(200, Object.assign({ ok: true }, await handleChat(body, ip)), headers);
       if (pathname === "/api/images/generate" && method === "POST") {
@@ -422,7 +431,8 @@ const out=document.getElementById("out"),media=document.getElementById("media");
 const base=()=>document.getElementById("baseUrl").value.trim().replace(/\\/+$/,"");
 document.getElementById("baseUrl").value=location.origin;
 function show(x){out.textContent=typeof x==="string"?x:JSON.stringify(x,null,2);}
-async function call(path,opts){opts=opts||{};const r=await fetch(base()+path,{method:opts.method||"GET",headers:{"Content-Type":"application/json"},body:opts.body?JSON.stringify(opts.body):undefined});const d=await r.json().catch(()=>({ok:false,error:"réponse non JSON"}));if(!r.ok||d.ok===false)throw new Error(d.error||("HTTP "+r.status));return d;}
+async function call(path,opts){opts=opts||{};const r=await fetch(base()+path,{method:opts.method||"GET",headers:{"Content-Type":"application/json"},body:opts.body?JSON.stringify(opts.body):undefined});const d=await r.json().catch(()=>({ok:false,error:"réponse non JSON"}));if(!r.ok||d.ok===false){const e=new Error(d.error||("HTTP "+r.status));e.status=r.status;throw e;}return d;}
+function hintFor(e){if(e.status===503)return "\\n→ 503 : fournisseur chat non configuré côté serveur. Définis AI_BASE_URL+AI_MODEL (+AI_API_KEY, compatible OpenAI), ou active le repli gratuit sans clé POLLINATIONS_TEXT=1 sur le serveur (aucun modèle Gemini n'est utilisé), puis redéploie.";if(e.status===400)return "\\n→ 400 : le fournisseur configuré (AI_* côté serveur) a rejeté l'appel — lis le détail dans le message. Vérifie AI_BASE_URL (base en …/v1), AI_MODEL et AI_API_KEY sur le serveur, puis redéploie. /api/health doit afficher chatProvider:\\"openai-compatible\\" avec un chatModel non-Gemini.";if(e.status===502)return "\\n→ 502 : le serveur a appelé le fournisseur configuré mais il a répondu en erreur — lis le détail ci-dessus.";return "";}
 document.getElementById("healthBtn").onclick=async()=>{try{show(await call("/api/health"));}catch(e){show("Erreur health : "+e.message);}};
 document.getElementById("runBtn").onclick=async()=>{try{
 show("Création de Léa…");
@@ -430,7 +440,7 @@ const created=await call("/api/characters",{method:"POST",body:{name:"Léa",type
 const rep=await call("/api/chat",{method:"POST",body:{characterId:created.character.id,text:document.getElementById("text").value}});
 show(rep);media.innerHTML="";
 if(rep.media&&rep.media.dataUrl){const img=document.createElement("img");img.src=rep.media.dataUrl;img.alt="Photo générée";media.appendChild(img);}
-}catch(e){show("Erreur : "+e.message+" — si 503, configure GEMINI_API_KEY ou AI_* côté serveur.");}};
+}catch(e){show("Erreur : "+e.message+hintFor(e));}};
 </script></body></html>`;
 
 // Démarrage serveur (uniquement sous Node, pas dans le navigateur)
